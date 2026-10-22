@@ -3,7 +3,7 @@
 # Stowaway for Home Assistant
 
 [![Validate](https://github.com/Sat32blk/Stowaway-homeassistant/actions/workflows/validate.yml/badge.svg)](https://github.com/Sat32blk/Stowaway-homeassistant/actions/workflows/validate.yml)
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/sat32blk)
 
 See and control the apps that [Stowaway](https://github.com/Sat32blk/Stowaway) puts to sleep and wakes on demand, and the containers it restarts on a schedule.
@@ -53,7 +53,10 @@ The sleep mode and last woken by sensors need Stowaway 1.6.3 or newer; with olde
 
 ## Install
 
-1. In HACS: **⋮ → Custom repositories**, add `https://github.com/Sat32blk/Stowaway-homeassistant` as an **Integration**, then install **Stowaway** and restart Home Assistant.
+1. In Home Assistant, open **HACS**, search for **Stowaway**, install it, and restart Home Assistant. Or use this button:
+
+   [![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Sat32blk&repository=stowaway-homeassistant&category=integration)
+
    Without HACS, copy `custom_components/stowaway` into your Home Assistant `config/custom_components/` folder.
 2. In the Stowaway dashboard: **System Settings → Home Assistant → Create token** (Stowaway 1.6+; older versions: **Integrations → Home Assistant**). Copy it.
 3. In Home Assistant: **Settings → Devices & services → Add integration → Stowaway**. Enter Stowaway's address (e.g. `192.168.1.2:8880`) and the token.
