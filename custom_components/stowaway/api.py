@@ -66,6 +66,13 @@ class StowawayClient:
     async def apps(self) -> list[dict]:
         return (await self._request("GET", "/apps"))["apps"]
 
+    async def app(self, name: str) -> dict:
+        return await self._request("GET", f"/apps/{quote(name, safe='')}")
+
+    async def update(self, name: str) -> dict:
+        """Start installing a newer version (Stowaway 1.9 or newer). Answers right away."""
+        return await self._request("POST", f"/apps/{quote(name, safe='')}/update")
+
     async def wake(self, name: str) -> dict:
         return await self._request("POST", f"/apps/{quote(name, safe='')}/wake")
 

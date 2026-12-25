@@ -70,11 +70,30 @@
       },
       "memory_freed": {
         "name": "Memory freed"
+      },
+      "gpu_intel": {
+        "name": "Intel GPU"
+      },
+      "gpu_nvidia": {
+        "name": "NVIDIA GPU"
+      },
+      "gpu_amd": {
+        "name": "AMD GPU"
+      },
+      "gpu_other": {
+        "name": "GPU"
       }
     },
     "binary_sensor": {
       "update_available": {
         "name": "Update ready"
+      },
+      "busy": {
+        "name": "Busy",
+        "state": {
+          "on": "Busy",
+          "off": "Not busy"
+        }
       }
     },
     "select": {
@@ -90,6 +109,11 @@
           "24_hours": "24 hours",
           "until_released": "Until released"
         }
+      }
+    },
+    "update": {
+      "update": {
+        "name": "Update"
       }
     }
   },

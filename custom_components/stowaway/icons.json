@@ -29,6 +29,18 @@
       },
       "last_woken_by": {
         "default": "mdi:gesture-tap"
+      },
+      "gpu_intel": {
+        "default": "mdi:expansion-card"
+      },
+      "gpu_nvidia": {
+        "default": "mdi:expansion-card"
+      },
+      "gpu_amd": {
+        "default": "mdi:expansion-card"
+      },
+      "gpu_other": {
+        "default": "mdi:expansion-card"
       }
     },
     "select": {
@@ -36,6 +48,14 @@
         "default": "mdi:coffee",
         "state": {
           "off": "mdi:coffee-off-outline"
+        }
+      }
+    },
+    "binary_sensor": {
+      "busy": {
+        "default": "mdi:sleep",
+        "state": {
+          "on": "mdi:progress-wrench"
         }
       }
     }

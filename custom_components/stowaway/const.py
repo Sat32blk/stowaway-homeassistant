@@ -21,5 +21,12 @@ KEEP_AWAKE_OPTIONS: dict[str, float | None] = {
     "8_hours": 480, "24_hours": 1440, "until_released": None,
 }
 
+# GPU makers Stowaway tells apart.
+GPU_TYPES = ("intel", "nvidia", "amd", "other")
+
+# The dashboard card, served by the integration itself.
+CARD_FILE = "stowaway-card.js"
+CARD_URL = f"/{DOMAIN}/{CARD_FILE}"
+
 # Entities earlier versions created that are gone now; removed from the entity registry on setup.
 REMOVED_KEYS = ("dont_wake", "restart", "keep_awake_hour", "maintenance_running", "next_restart", "sleeps_at")

@@ -1,7 +1,11 @@
 """Stowaway: see and control apps that Stowaway puts to sleep and wakes on demand."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import voluptuous as vol
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
@@ -11,17 +15,29 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import service
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
 from .api import StowawayClient
-from .const import CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN, REMOVED_KEYS
+from .const import CARD_FILE, CARD_URL, CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN, REMOVED_KEYS
 from .coordinator import StowawayConfigEntry, StowawayCoordinator
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.SELECT, Platform.SENSOR, Platform.SWITCH,
+             Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
+async def _add_card(hass: HomeAssistant) -> None:
+    """Make the Stowaway card available on every dashboard, without adding a resource by hand."""
+    card = Path(__file__).parent / "frontend" / CARD_FILE
+    await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), True)])
+    version = (await async_get_integration(hass, DOMAIN)).version
+    add_extra_js_url(hass, f"{CARD_URL}?v={version}")          # a new version isn't served from a cache
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Actions that target an app's switch, e.g. stowaway.keep_awake on switch.jellyfin_awake."""
+    """The dashboard card, and actions that target an app's switch, e.g. stowaway.keep_awake on
+    switch.jellyfin_awake."""
+    await _add_card(hass)
     service.async_register_platform_entity_service(
         hass, DOMAIN, "keep_awake", entity_domain=SWITCH_DOMAIN, func="async_keep_awake",
         schema={vol.Optional("minutes"): vol.All(vol.Coerce(int), vol.Range(min=1, max=43200)),

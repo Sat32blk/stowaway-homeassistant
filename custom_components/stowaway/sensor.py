@@ -1,4 +1,4 @@
-"""Sensors: each app's state, sleep mode, CPU and memory, and what last woke it; plus
+"""Sensors: each app's state, sleep mode, CPU, memory and GPU use, and what last woke it; plus
 Stowaway's own totals."""
 from __future__ import annotations
 
@@ -7,12 +7,13 @@ from datetime import datetime
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import PERCENTAGE, UnitOfInformation
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import STATES
-from .coordinator import StowawayConfigEntry, StowawayCoordinator
-from .entity import StowawayAppEntity, StowawayHubEntity, add_per_app
+from .const import GPU_TYPES, STATES
+from .coordinator import StowawayConfigEntry
+from .entity import StowawayAppEntity, StowawayHubEntity, add_per_app, gpu_types
 
 PARALLEL_UPDATES = 0
 
@@ -39,14 +40,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: StowawayConfigEntry,
     async_add_entities([AppsAsleepSensor(coordinator, "apps_asleep"),
                         MemoryFreedSensor(coordinator, "memory_freed")])
 
-    def make(coordinator: StowawayCoordinator, name: str, item: dict):
-        ents = [StatusSensor(coordinator, name, "status"), SleepModeSensor(coordinator, name, "sleep_mode"),
-                CpuSensor(coordinator, name, "cpu"), MemorySensor(coordinator, name, "memory")]
+    # GPU sensors made earlier. Stowaway before 1.9 doesn't mention a sleeping app's GPU, and its
+    # sensor shouldn't be missing just because Home Assistant restarted while the app was asleep.
+    had = {ent.unique_id for ent in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
+
+    def wanted(name: str, item: dict):
+        ents = {"status": StatusSensor, "sleep_mode": SleepModeSensor, "cpu": CpuSensor, "memory": MemorySensor}
         if item.get("controlled"):
-            ents.append(LastWokenBySensor(coordinator, name, "last_woken_by"))
+            ents["last_woken_by"] = LastWokenBySensor
+        now = gpu_types(item)
+        for t in GPU_TYPES:
+            if t in now or ("gpu_types" not in item and f"{entry.entry_id}_{name}_gpu_{t}" in had):
+                ents[f"gpu_{t}"] = GpuSensor
         return ents
 
-    add_per_app(entry, async_add_entities, make)
+    add_per_app(entry, async_add_entities, wanted)
 
 
 class StatusSensor(StowawayAppEntity, SensorEntity):
@@ -108,6 +116,15 @@ class _UsageSensor(StowawayAppEntity, SensorEntity):
     _field = ""
 
     @property
+    def extra_state_attributes(self) -> dict:
+        """The app together with its companions, e.g. Tdarr with its nodes."""
+        item = self.item or {}
+        used = [c[self._field] for c in item.get("companions") or [] if c.get(self._field) is not None]
+        if not used or item.get("state") != "running":
+            return {}
+        return {"with_companions": round((item.get(self._field) or 0) + sum(used), 1)}
+
+    @property
     def native_value(self) -> float | None:
         item = self.item
         if not item:
@@ -128,6 +145,43 @@ class MemorySensor(_UsageSensor):
     _attr_native_unit_of_measurement = UnitOfInformation.MEGABYTES
     _attr_suggested_display_precision = 0
     _field = "memory_mb"
+
+
+class GpuSensor(StowawayAppEntity, SensorEntity):
+    """How busy an app keeps one make of GPU. With companions (Tdarr's nodes), the busiest of them
+    counts, since that's where the work happens. 0 while asleep."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, coordinator, name: str, key: str) -> None:
+        super().__init__(coordinator, name, key)
+        self._type = key.removeprefix("gpu_")
+
+    def _readings(self) -> dict[str, dict]:
+        item = self.item or {}
+        return {part["name"]: g for part in (item, *(item.get("companions") or []))
+                for g in part.get("gpu") or [] if g["type"] == self._type and g.get("percent") is not None}
+
+    @property
+    def native_value(self) -> float | None:
+        item = self.item
+        if not item:
+            return None
+        if item.get("state") not in ("running", "stopping"):
+            return 0
+        return max((g["percent"] for g in self._readings().values()), default=None)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        got = self._readings()
+        out: dict = {}
+        if any(g.get("shared") for g in got.values()):
+            out["shared"] = True            # the whole card's figure: other containers use it too
+        if set(got) - {self.app_name}:
+            out["by_container"] = {n: g["percent"] for n, g in got.items()}
+        return out
 
 
 class LastWokenBySensor(StowawayAppEntity, SensorEntity):

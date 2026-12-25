@@ -10,7 +10,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import StowawayError
 from .const import AWAKE_STATES
-from .coordinator import StowawayConfigEntry, StowawayCoordinator
+from .coordinator import StowawayConfigEntry
 from .entity import StowawayAppEntity, add_per_app
 
 PARALLEL_UPDATES = 1
@@ -18,12 +18,8 @@ PARALLEL_UPDATES = 1
 
 async def async_setup_entry(hass: HomeAssistant, entry: StowawayConfigEntry,
                             async_add_entities: AddEntitiesCallback) -> None:
-    def make(coordinator: StowawayCoordinator, name: str, item: dict):
-        if not item.get("controlled"):
-            return []
-        return [AwakeSwitch(coordinator, name, "awake")]
-
-    add_per_app(entry, async_add_entities, make)
+    add_per_app(entry, async_add_entities,
+                lambda name, item: {"awake": AwakeSwitch} if item.get("controlled") else {})
 
 
 class _Base(StowawayAppEntity, SwitchEntity):

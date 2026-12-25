@@ -1,17 +1,32 @@
 """Tests for the Stowaway integration, with Stowaway's API mocked."""
+import json
 import time
+from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from homeassistant import config_entries
+from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA
+from homeassistant.components.blueprint import Blueprint, DomainBlueprints
+from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.setup import async_setup_component
+from homeassistant.util.yaml import load_yaml
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    async_mock_service,
+)
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
 
 from custom_components.stowaway.const import DOMAIN
 
+ROOT = Path(__file__).parent.parent
 BASE = "http://192.168.1.2:8880/_stowaway/api/v1"
 INFO = {"version": "1.0.0", "apps": 2, "asleep": 1, "awake": 1, "scheduled_restarts": 2,
         "memory_freed_mb": 412, "cpu_freed_percent": 1.2, "cpu_hours_saved_7d": 3.5, "stowaway_memory_mb": 40}
@@ -259,3 +274,162 @@ async def test_allow_wake(hass: HomeAssistant, aioclient_mock):
     await hass.services.async_call(DOMAIN, "allow_wake", {"entity_id": "switch.grafana_awake"}, blocking=True)
     posts = [c for c in aioclient_mock.mock_calls if c[0] == "POST"]
     assert str(posts[0][1]).endswith("/grafana/block") and posts[0][2] == {"on": False}
+
+
+# ---- 1.2: GPU, busy, updates and the dashboard card ----
+def version(**extra):
+    return {"image": "jellyfin/jellyfin:latest", "supported": True, "available": False, "installed": "aaaaaaaaaaaa",
+            "installed_label": None, "latest": "aaaaaaaaaaaa", "failed_before": False, "checked_at": 1790800000.0,
+            "auto": None, "installing": False, "phase": None, "percent": None, "last_result": None,
+            "last_message": None, "last_at": None, **extra}
+
+
+def gpu(kind, percent, shared=False):
+    return {"type": kind, "percent": percent, "shared": shared}
+
+
+async def test_gpu_sensors(hass: HomeAssistant, aioclient_mock):
+    await setup(hass, aioclient_mock, [
+        app("jellyfin", gpu=[gpu("intel", 23.4)], gpu_types=["intel"], companions=[]),
+        app("ollama", "sleeping", gpu=[], gpu_types=["nvidia"], companions=[]),
+        app("tdarr", gpu=[], gpu_types=[], cpu=1.0, memory_mb=200, companions=[
+            {"name": "node-nvidia", "running": True, "gpu_types": ["nvidia"], "cpu": 40.5, "memory_mb": 300,
+             "gpu": [gpu("nvidia", 38.0, True)]},
+            {"name": "node-cpu", "running": True, "gpu_types": [], "cpu": 300.0, "memory_mb": 500, "gpu": []}]),
+        app("grafana", gpu=[], gpu_types=[], companions=[])])
+    st = hass.states.get("sensor.jellyfin_intel_gpu")
+    assert st.state == "23.4" and st.attributes["unit_of_measurement"] == "%" and "shared" not in st.attributes
+    assert hass.states.get("sensor.ollama_nvidia_gpu").state == "0"          # asleep, but there
+    st = hass.states.get("sensor.tdarr_nvidia_gpu")                           # its node does the work
+    assert st.state == "38.0" and st.attributes["shared"] is True
+    assert st.attributes["by_container"] == {"node-nvidia": 38.0}
+    assert hass.states.get("sensor.tdarr_cpu").attributes["with_companions"] == 341.5
+    assert hass.states.get("sensor.tdarr_memory").attributes["with_companions"] == 1000
+    assert not [s for s in hass.states.async_entity_ids("sensor") if s.startswith("sensor.grafana") and "gpu" in s]
+
+
+async def test_gpu_with_stowaway_1_7(hass: HomeAssistant, aioclient_mock):
+    """1.7 and 1.8 only mention a GPU while the app is awake: the sensor appears then, and stays."""
+    entry = await setup(hass, aioclient_mock, [app("jellyfin", "sleeping", gpu=[])])
+    assert hass.states.get("sensor.jellyfin_intel_gpu") is None
+    aioclient_mock.clear_requests()
+    mock_api(aioclient_mock, [app("jellyfin", gpu=[gpu("intel", 50.0)])])
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.jellyfin_intel_gpu").state == "50.0"
+    aioclient_mock.clear_requests()
+    mock_api(aioclient_mock, [app("jellyfin", "sleeping", gpu=[])])
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.jellyfin_intel_gpu").state == "0"
+    assert hass.states.get("update.jellyfin_update") is None                  # can't install from here yet
+
+
+async def test_busy(hass: HomeAssistant, aioclient_mock):
+    lim = {"cpu": 5.0, "network_kbs": 50.0, "gpu": 5.0}
+    await setup(hass, aioclient_mock, [app("jellyfin", busy=True, limits=lim, gpu_types=["intel"], busy_by="node (40% CPU)"),
+                                       app("grafana", limits=lim, gpu_types=[]), APPS[2]])
+    st = hass.states.get("binary_sensor.jellyfin_busy")
+    assert st.state == "on" and st.attributes["gpu_limit"] == 5.0 and st.attributes["busy_companion"] == "node (40% CPU)"
+    st = hass.states.get("binary_sensor.grafana_busy")
+    assert st.state == "off" and "gpu_limit" not in st.attributes
+    assert hass.states.get("binary_sensor.pihole_busy") is None
+
+
+async def test_update_entity(hass: HomeAssistant, aioclient_mock):
+    await setup(hass, aioclient_mock, [
+        app("jellyfin", in_use=1, version=version(available=True, latest="bbbbbbbbbbbb", installed_label="10.10.3")),
+        app("digits", version=version(available=True, installed="999999999999", latest="111111111111")),
+        app("grafana", version=version()),
+        app("old", version=version(available=True, installed=None, latest="bbbbbbbbbbbb")),
+        app("bad", version=version(failed_before=True)),
+        app("local", version=version(supported=False)),
+        {**APPS[2], "version": version(auto="schedule")}])
+    st = hass.states.get("update.jellyfin_update")
+    assert st.state == "on" and st.attributes["installed_version"] == "10.10.3 (aaaaaaaaaaaa)"
+    assert st.attributes["latest_version"] == "bbbbbbbbbbbb" and "in use" in st.attributes["release_summary"]
+    assert hass.states.get("update.digits_update").state == "on"              # not compared as numbers
+    assert hass.states.get("update.grafana_update").state == "off"
+    assert hass.states.get("update.old_update").state == "on"
+    st = hass.states.get("update.bad_update")
+    assert st.state == "off" and st.attributes["failed_before"] is True
+    assert hass.states.get("update.local_update") is None
+    assert hass.states.get("update.pihole_update").attributes["auto_update"] is True
+
+
+@pytest.mark.parametrize(("result", "message"), [
+    ("updated", None), ("rolled_back", "The new version didn't work"), ("failed", "Couldn't download"),
+    ("skipped", "switched off")])
+async def test_install(hass: HomeAssistant, aioclient_mock, result, message):
+    waiting = version(available=True, latest="bbbbbbbbbbbb")
+    await setup(hass, aioclient_mock, [app("jellyfin", version=waiting)])
+    steps = [app("jellyfin", "maintenance", version={**waiting, "installing": True, "phase": "downloading", "percent": 45.0}),
+             app("jellyfin", version=version(installed="bbbbbbbbbbbb", latest="bbbbbbbbbbbb", last_result=result,
+                                             last_message=message))]
+    seen = []
+
+    async def answer(method, url, data):
+        seen.append(hass.states.get("update.jellyfin_update").attributes.copy())
+        return AiohttpClientMockResponse(method, url, json=steps.pop(0))
+    aioclient_mock.post(f"{BASE}/apps/jellyfin/update", side_effect=lambda m, u, d: later(
+        AiohttpClientMockResponse(m, u, status=202, json=app("jellyfin", version={**waiting, "installing": True, "phase": "waiting"}))))
+    aioclient_mock.get(f"{BASE}/apps/jellyfin", side_effect=answer)
+    call = hass.services.async_call("update", "install", {"entity_id": "update.jellyfin_update"}, blocking=True)
+    with patch("custom_components.stowaway.update.FOLLOW_EVERY", 0):
+        if message:
+            with pytest.raises(HomeAssistantError, match=message):
+                await call
+        else:
+            await call
+    assert seen[0]["in_progress"] is True and seen[0]["update_percentage"] is None and seen[0]["phase"] == "waiting"
+    assert seen[1]["in_progress"] is True and seen[1]["update_percentage"] == 45.0
+    st = hass.states.get("update.jellyfin_update")
+    assert st.state == "off" and st.attributes["in_progress"] is False
+
+
+async def later(value):
+    return value
+
+
+async def test_install_refused(hass: HomeAssistant, aioclient_mock):
+    await setup(hass, aioclient_mock, [app("jellyfin", version=version(available=True, latest="bbbbbbbbbbbb"))])
+    aioclient_mock.post(f"{BASE}/apps/jellyfin/update", status=409, json={"detail": "jellyfin is switched off"})
+    with pytest.raises(HomeAssistantError, match="switched off"):
+        await hass.services.async_call("update", "install", {"entity_id": "update.jellyfin_update"}, blocking=True)
+
+
+async def test_card_is_served(hass: HomeAssistant, aioclient_mock, hass_client_no_auth):
+    await setup(hass, aioclient_mock)
+    ver = json.loads((ROOT / "custom_components/stowaway/manifest.json").read_text())["version"]
+    url = f"/stowaway/stowaway-card.js?v={ver}"
+    assert url in hass.data[DATA_EXTRA_MODULE_URL].urls
+    resp = await (await hass_client_no_auth()).get(url)
+    assert resp.status == 200 and "javascript" in resp.headers["Content-Type"]
+    assert 'define("stowaway-card"' in await resp.text()
+
+
+async def test_blueprint(hass: HomeAssistant, aioclient_mock, freezer):
+    """High use for long enough runs the actions, with the app's name filled in."""
+    item = app("jellyfin", cpu=10, gpu=[gpu("intel", 95.0)], gpu_types=["intel"])
+    entry = await setup(hass, aioclient_mock, [{**item, "gpu": [gpu("intel", 5.0)]}])
+    raw = await hass.async_add_executor_job(load_yaml, str(ROOT / "blueprints/automation/stowaway/high_use.yaml"))
+    bp = Blueprint(raw, path="high_use.yaml", expected_domain="automation", schema=AUTOMATION_BLUEPRINT_SCHEMA)
+    with patch.object(DomainBlueprints, "async_get_blueprint", return_value=bp):
+        assert await async_setup_component(hass, "automation", {"automation": {
+            "alias": "gpu", "use_blueprint": {"path": "high_use.yaml", "input": {
+                "sensors": ["sensor.jellyfin_intel_gpu"], "above": 80, "minutes": 10, "actions": [
+                    {"action": "test.told", "data": {"text": "{{ app }} / {{ sensor }} / {{ use }}"}}]}}}})
+        await hass.async_block_till_done()
+    told = async_mock_service(hass, "test", "told")
+    aioclient_mock.clear_requests()
+    mock_api(aioclient_mock, [item])
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    freezer.tick(9 * 60)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert not told
+    freezer.tick(2 * 60)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert [c.data["text"] for c in told] == ["jellyfin / jellyfin Intel GPU / 95"]

@@ -1,14 +1,14 @@
 """Base entities: one device for Stowaway itself, and one per app."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER
+from .const import DOMAIN, GPU_TYPES, MANUFACTURER
 from .coordinator import StowawayConfigEntry, StowawayCoordinator
 
 
@@ -65,23 +65,35 @@ class StowawayAppEntity(CoordinatorEntity[StowawayCoordinator]):
         return super().available and self.item is not None
 
 
+def gpu_types(item: dict) -> list[str]:
+    """Makers of the GPUs an app or its companions can use: ["intel", "nvidia"]. Stowaway 1.9 and
+    newer says so even while the app is asleep; older versions only while it's awake."""
+    found: set[str] = set()
+    for part in (item, *(item.get("companions") or [])):
+        found.update(part.get("gpu_types") or [])
+        found.update(g["type"] for g in part.get("gpu") or [])
+    return [t for t in GPU_TYPES if t in found]
+
+
 def add_per_app(
     entry: StowawayConfigEntry,
     async_add_entities: AddEntitiesCallback,
-    make: Callable[[StowawayCoordinator, str, dict], list[Entity]],
+    wanted: Callable[[str, dict], Mapping[str, type[StowawayAppEntity]]],
 ) -> None:
-    """Create entities for every app now, and for apps added to Stowaway later."""
+    """Create entities for every app now, and later for apps added to Stowaway and for things an
+    app only turns out to have later (a GPU, for example). `wanted` gives an app's {key: class}."""
     coordinator = entry.runtime_data
-    known: set[str] = set()
+    known: set[tuple[str, str]] = set()
 
     def add_new() -> None:
         apps = coordinator.data.apps if coordinator.data else {}
-        known.intersection_update(apps)          # removed apps can come back later
-        new = []
+        known.intersection_update({k for k in known if k[0] in apps})   # removed apps can come back later
+        new: list[Entity] = []
         for name, item in apps.items():
-            if name not in known:
-                known.add(name)
-                new.extend(make(coordinator, name, item))
+            for key, cls in wanted(name, item).items():
+                if (name, key) not in known:
+                    known.add((name, key))
+                    new.append(cls(coordinator, name, key))
         if new:
             async_add_entities(new)
 
